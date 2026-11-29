@@ -10,36 +10,16 @@ Część systemu działająca w kontekście użytkownika uzyskuje autoryzację w
 | Terminal parkingowy                        | **Certyfikat klienta X.509** (mTLS)                             | Każdy terminal dostaje własny certyfikat wystawiony przez wewnętrzny urząd certyfikacji systemu (rozdz. 3).                                |
 | Gość                                       | Brak                                                            | Punkty końcowe Gościa (lista parkingów, dostępność miejsc) nie wymagają poświadczenia.                                                      |
 
-Dane logowania przechowuje tabela `account` (login, skrót hasła `bcrypt`, rola i identyfikator Klienta). Nie należy ona do modelu dziedzinowego, bo obsługa kont jest technicznym aspektem systemu. Hasło jest sprawdzane tylko raz, przy logowaniu, a później każde żądanie niesie token.
-
-Token JWT składa się z trzech części zakodowanych w Base64URL i rozdzielonych kropkami: nagłówka, treści (*claims*) i podpisu. Treść tokenu w systemie wygląda tak:
-
-```json
-{
-  "sub": "3f0c9a52-6d1e-4b8a-9c2f-1a7e5b4d8c10",
-  "role": "CLIENT",
-  "iss": "parking-api",
-  "iat": 1795939200,
-  "exp": 1795940100
-}
-```
-
-`sub` to identyfikator Klienta (albo konta Administratora), `role` to rola (`CLIENT` albo `ADMIN`), `iss` to wystawca, a `iat` i `exp` to chwila wydania i wygaśnięcia tokenu. Serwer nie zapisuje wydanych tokenów, więc warstwa logiki pozostaje bezstanowa, a każda instancja API sprawdza token samodzielnie (rozdz. 3).
-
-SPA trzyma token tylko w pamięci aplikacji, a nie w `localStorage`. Dzięki temu ewentualny złośliwy skrypt wstrzyknięty na stronę (XSS) nie odczyta tokenu z trwałego magazynu przeglądarki, a zamknięcie karty kończy sesję.
+Dane logowania przechowuje tabela `account` (login, skrót hasła, rola i identyfikator Klienta). Hasło jest sprawdzane tylko raz, przy logowaniu, a później każde żądanie niesie token.
 
 *Wykrywanie zmanipulowania poświadczeń*
 
-Treść tokenu nie jest szyfrowana. Użytkownik może ją odczytać i zmienić w swojej przeglądarce, np. podmienić `role` na `ADMIN` albo `sub` na identyfikator innego Klienta. Taka zmiana zostaje wykryta dzięki **podpisowi cyfrowemu**:
+Treść tokenu nie jest szyfrowana. Użytkownik może ją odczytać i zmienić w swojej przeglądarce, np. podmienić `role` na `ADMIN` albo `sub` na identyfikator innego Klienta. Taka zmiana zostaje wykryta dzięki podpisowi cyfrowemu:
 
-* Serwer podpisuje token algorytmem **HMAC-SHA256** (`HS256`). Podpis to skrót nagłówka i treści wyliczony z tajnym kluczem, który znają tylko instancje API. Klucz pochodzi z menedżera sekretów (rozdz. 6) i nigdy nie trafia do kontekstu użytkownika.
+* Serwer podpisuje token algorytmem HMAC-SHA256. Podpis to skrót nagłówka i treści wyliczony z tajnym kluczem, który jest przechowywany na serwerach API. Klucz pochodzi z menedżera sekretów i nigdy nie trafia do kontekstu użytkownika.
 * Przy każdym żądaniu API wylicza podpis jeszcze raz z otrzymanego nagłówka i treści i porównuje go z podpisem w tokenie. Zmiana choćby jednego znaku w treści daje inny skrót, a bez klucza nie da się wyliczyć pasującego podpisu. Niezgodny podpis kończy się odpowiedzią `401 Unauthorized`.
 * API przyjmuje tylko algorytm `HS256`. Token z nagłówkiem `"alg": "none"` (bez podpisu) albo z innym algorytmem jest odrzucany, zanim sprawdzi się jego treść.
 * API sprawdza też `exp` i `iss`. Wydłużenie ważności tokenu wymagałoby zmiany treści, więc również zostanie wykryte przez podpis.
-
-Podpis chroni przed zmianą tokenu, ale nie przed jego kradzieżą. Przed przechwyceniem tokenu w sieci chroni TLS, a skutki ewentualnego wycieku ogranicza krótki czas ważności (rozdz. 3).
-
-Certyfikatu terminala nie da się zmanipulować z tego samego powodu. Load balancer w trakcie uzgadniania połączenia TLS sprawdza podpis certyfikatu kluczem urzędu certyfikacji systemu i to, że terminal ma klucz prywatny pasujący do certyfikatu. Identyfikator terminala z poprawnego certyfikatu load balancer przekazuje do API w nagłówku. API jest dostępne tylko z sieci prywatnej, przez load balancer, który usuwa ten nagłówek z żądań przychodzących z zewnątrz, więc nie da się go podrobić.
 
 *Autoryzacja w warstwie logiki*
 
@@ -204,4 +184,4 @@ Przebieg autoryzacji dla `GET /api/reservations`:
 
 Tę samą zasadę stosują operacje na pojedynczym obiekcie. Metoda `Create` (listing 2.3.2) sprawdza, czy pojazd należy do Klienta z tokenu, a odwołanie rezerwacji (listing 3.2.2) zmienia tylko rezerwację pojazdu tego Klienta.
 
-Punkty końcowe terminali (`/api/terminal/...`) chroni analogiczny pośrednik `auth.RequireTerminal`, który zamiast tokenu sprawdza identyfikator terminala przekazany przez load balancer po weryfikacji certyfikatu i odrzuca żądanie z kodem `401`, gdy go brakuje.
+Punkty końcowe terminali chroni analogiczny pośrednik `auth.RequireTerminal`, który zamiast tokenu sprawdza identyfikator terminala przekazany przez load balancer po weryfikacji certyfikatu i odrzuca żądanie z kodem `401`, gdy go brakuje.

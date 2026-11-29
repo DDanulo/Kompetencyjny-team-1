@@ -22,8 +22,6 @@ Parking ma pojemność 50, a na wybrany termin istnieje już 49 rezerwacji, wię
 * **Stan oczekiwany:** 50 rezerwacji. Jedno z żądań zostaje odrzucone odpowiedzią `409 Conflict` (brak wolnych miejsc).
 * **Stan faktyczny:** 51 rezerwacji przy pojemności 50. W chwili t4 wątek B nie widzi jeszcze niezatwierdzonej rezerwacji A, więc oba wątki uznały, że miejsce jest wolne. Rezerwacja miała gwarantować miejsce, a w tym terminie jeden z pojazdów go nie dostanie.
 
-Ten sam problem wystąpi, gdy z ostatniego miejsca jednocześnie korzysta rezerwacja (T1) i pojazd bez rezerwacji podjeżdżający pod szlaban (P2), bo obie operacje korzystają z jednej puli miejsc. Analogicznie dwa równoległe żądania tego samego Klienta mogłyby przekroczyć limit jego bieżących i przyszłych rezerwacji.
-
 **Mechanizm: blokada pesymistyczna wiersza (`SELECT ... FOR UPDATE`)**
 
 Każda operacja, która sprawdza wolne miejsca i zajmuje miejsce na parkingu, zaczyna transakcję od zablokowania wiersza tego parkingu w tabeli `parking`. Druga transakcja, która chce zablokować ten sam wiersz, czeka, aż pierwsza się zakończy. Sprawdzenie warunku i zapis wykonują się więc dla danego parkingu po kolei, a nie na przemian:
@@ -35,7 +33,7 @@ Każda operacja, która sprawdza wolne miejsca i zajmuje miejsce na parkingu, za
 | t3   | liczy rezerwacje: 49 < 50, `INSERT`, `COMMIT` (zwolnienie blokady) | czeka                                                                        | 50                           |
 | t4   |                                                              | dostaje blokadę, liczy rezerwacje: 50, brak miejsca, `ROLLBACK`, odpowiedź `409`   | 50                           |
 
-Blokada obejmuje tylko jeden parking, więc żądania dotyczące różnych parkingów nie czekają na siebie. Działa też przy wielu instancjach API, bo zakłada ją baza danych, wspólna dla wszystkich instancji, a nie pamięć procesu (zob. *Skalowalność*). Tak działa metoda `Create` z listingu 2.3.2. Tej samej blokady używa rejestracja wjazdu przez terminal:
+Blokada obejmuje tylko jeden parking, więc żądania dotyczące różnych parkingów nie czekają na siebie. Działa też przy wielu instancjach API, bo zakłada ją baza danych, wspólna dla wszystkich instancji, a nie pamięć procesu. Tak działa metoda `Create` z listingu 2.3.2. Tej samej blokady używa rejestracja wjazdu przez terminal:
 
 ```go
 package terminal
@@ -204,11 +202,3 @@ Listing 3.2.2 - Warunkowe przejścia stanu rezerwacji w pakiecie `reservation`
 * `Cancel` zmienia rezerwację tylko wtedy, gdy należy ona do pojazdu Klienta z tokenu, nie jest jeszcze anulowana i spełnia warunek T3 albo T5. `RETURNING r.is_paid` zwraca stan opłacenia w chwili anulowania, a na jego podstawie handler zleca zwrot środków. Brak zmienionego wiersza oznacza, że przejście jest niedozwolone (np. rezerwacja już anulowana), i handler odpowiada `409 Conflict`.
 * `MarkPaid` ustawia `is_paid` tylko dla rezerwacji nieopłaconej, nieanulowanej i jeszcze nierozpoczętej. Błąd `ErrCannotPay` oznacza, że płatność dotarła za późno albo dotyczy rezerwacji anulowanej. Handler powiadomienia potwierdza wtedy operatorowi odbiór powiadomienia i zleca zwrot płatności. To samo zabezpiecza przed ponownym powiadomieniem o tej samej płatności, bo drugie wywołanie nie zmieni już wiersza.
 * Zadanie okresowe Systemu anulujące nieopłacone rezerwacje (T4) używa tego samego wzorca (`UPDATE ... SET cancelled_at = now() WHERE is_paid = false AND cancelled_at IS NULL AND reservation_start_date <= now()`), więc nie anuluje rezerwacji opłaconej chwilę wcześniej.
-
-*Podsumowanie mechanizmów*
-
-| Problem                                                          | Przejścia      | Mechanizm                                                                 |
-|------------------------------------------------------------------|----------------|---------------------------------------------------------------------------|
-| Przekroczenie pojemności parkingu                                | T1, P2         | Blokada pesymistyczna wiersza parkingu (`SELECT ... FOR UPDATE`)          |
-| Przekroczenie limitu rezerwacji Klienta                          | T1             | Blokada pesymistyczna wiersza Klienta (`SELECT ... FOR UPDATE`)           |
-| Niedozwolona zmiana stanu rezerwacji (opłacenie po anulowaniu, podwójne odwołanie) | T2, T3, T4, T5 | Warunkowy `UPDATE` z warunkiem stanu w `WHERE` i sprawdzeniem liczby zmienionych wierszy |
